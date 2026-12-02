@@ -52,19 +52,21 @@
     "step": {
       "init": {
         "title": "Options du modèle",
-        "description": "Seul cet appareil sera rechargé. Aucun motif n'est envoyé lors du rechargement.",
+        "description": "Seul cet appareil est rechargé. Pour le H70B3, définissez l’adresse IP LAN utilisée par LED Player, ou laissez vide pour la découverte automatique. Le Bluetooth reste disponible en secours.",
         "data": {
           "panel_count": "Nombre de panneaux H6069",
           "topology_pt": "Topologie Shape Recognition (Base64, facultative)",
           "create_pixel_entities": "Créer 520 entités LED individuelles H70B3",
           "debounce_ms": "Regrouper les modifications pendant (ms)",
-          "idle_disconnect_seconds": "Déconnexion Bluetooth après inactivité (s)"
+          "idle_disconnect_seconds": "Déconnexion Bluetooth après inactivité (s)",
+          "lan_ip": "Adresse IP LAN du H70B3 (facultative ; vide = découverte automatique)"
         }
       }
     },
     "error": {
       "invalid_topology": "Topologie H6069 invalide.",
-      "topology_count_mismatch": "Le nombre de panneaux ne correspond pas à la topologie importée."
+      "topology_count_mismatch": "Le nombre de panneaux ne correspond pas à la topologie importée.",
+      "invalid_ip": "Adresse IPv4 locale invalide (ou laissez le champ vide)."
     }
   }
 }
