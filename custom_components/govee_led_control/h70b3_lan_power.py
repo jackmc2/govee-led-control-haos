@@ -19,8 +19,8 @@ from typing import Any
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
-from homeassistant.core import HomeAssistant
 from homeassistant.const import EVENT_HOMEASSISTANT_STOP
+from homeassistant.core import HomeAssistant
 
 from .const import CONF_LAN_IP, DATA_RUNTIMES, DOMAIN, MODEL_H70B3
 
@@ -72,8 +72,8 @@ def _create_receiver() -> socket.socket:
             if error.errno == errno.EADDRINUSE:
                 raise OSError(
                     errno.EADDRINUSE,
-                    "UDP 4002 deja occupe dans HA Core ; le H70B3 repond "
-                    "a ce port fixe. Lecture LAN impossible tant que "
+                    "UDP 4002 déjà occupé dans HA Core ; le H70B3 répond "
+                    "à ce port fixe. Lecture LAN impossible tant que "
                     "la socket concurrente est active.",
                 ) from error
             raise
@@ -375,4 +375,7 @@ def async_register_lan_power(hass: HomeAssistant) -> None:
     """Register once, in the integration's existing setup lifecycle."""
     websocket_api.async_register_command(hass, websocket_power_get)
     websocket_api.async_register_command(hass, websocket_power_set)
-    hass.bus.async_listen_once(EVENT_HOMEASSISTANT_STOP, lambda _: _close_receiver())
+    hass.bus.async_listen_once(
+        EVENT_HOMEASSISTANT_STOP,
+        lambda _: hass.async_add_executor_job(_close_receiver),
+    )
