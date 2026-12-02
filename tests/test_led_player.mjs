@@ -559,9 +559,11 @@ console.log("LED Player: errno98 LAN->BLE fallback, explicit actions, readback a
   assert.match(icons.get("indicator-lan").title, /commande transmise \(état non confirmé\)/);
   assert.match(icons.get("indicator-lan").title, /172\.16\.0\.10/);
 
-  assert.match(source, /id="indicator-lan"[^>]+mdi:wifi/);
-  assert.match(source, /id="indicator-ble"[^>]+mdi:bluetooth/);
+  assert.ok(source.includes('id="indicator-lan"'));
+  assert.ok(source.includes('id="indicator-ble"'));
+  assert.ok(source.includes('<ha-icon icon="mdi:wifi"></ha-icon>'));
+  assert.ok(source.includes('<ha-icon icon="mdi:bluetooth"></ha-icon>'));
   assert.match(source, /\.transport-indicator \{[^}]*color:#858b99;/);
-  assert.match(source, /\.transport-indicator\.ok[^}]*color:#51d58b;/);
+  assert.ok(source.includes('.transport-indicator.ok,.transport-indicator.sent { color:#51d58b; }'));
 }
 console.log("LED Player: grey/green Wi-Fi and BLE icons with hover IP, no false states OK");
