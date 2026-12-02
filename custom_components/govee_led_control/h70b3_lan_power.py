@@ -8,14 +8,18 @@ No cloud account, external Govee integration or BLE session is needed.
 from __future__ import annotations
 
 import asyncio
+import errno
 import ipaddress
 import json
 import socket
+import threading
 import time
+from contextlib import contextmanager
 from typing import Any
 
 import voluptuous as vol
 from homeassistant.components import websocket_api
+from homeassistant.const import EVENT_HOMEASSISTANT_STOP
 from homeassistant.core import HomeAssistant
 
 from .const import CONF_LAN_IP, DATA_RUNTIMES, DOMAIN, MODEL_H70B3
@@ -28,6 +32,9 @@ _GET_STATUS = b'{"msg":{"cmd":"devStatus","data":{}}}'
 _TIMEOUT_SECONDS = 1.4
 _POWER_LOCK = asyncio.Lock()
 _LAN_IP_CACHE: dict[str, str] = {}
+# One receiver per HA Core process; avoid competing binds during every poll.
+_RECEIVER: socket.socket | None = None
+_RECEIVER_LOCK = threading.Lock()
 _ALLOWED_RANGES = tuple(
     ipaddress.IPv4Network(prefix)
     for prefix in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
@@ -45,16 +52,66 @@ def validate_host(raw: str) -> str:
     return str(ip)
 
 
-def _listen() -> socket.socket:
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+def _create_receiver() -> socket.socket:
+    """Bind the fixed Govee reply port, retrying brief transient conflicts."""
+    for attempt in range(3):
+        if attempt:
+            time.sleep(0.1)
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            # Do not use SO_REUSEPORT: kernel distribution between Govee
+            # listeners could silently lose the device's replies.
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind(("", _RESPONSE_PORT))
+            sock.settimeout(_TIMEOUT_SECONDS)
+            return sock
+        except OSError as error:
+            sock.close()
+            if error.errno == errno.EADDRINUSE and attempt < 2:
+                continue
+            if error.errno == errno.EADDRINUSE:
+                raise OSError(
+                    errno.EADDRINUSE,
+                    "UDP 4002 déjà occupé dans HA Core ; le H70B3 répond "
+                    "à ce port fixe. Lecture LAN impossible tant que "
+                    "la socket concurrente est active.",
+                ) from error
+            raise
+    raise RuntimeError("Impossible d'ouvrir la socket UDP Govee")
+
+
+def _drain_pending(sock: socket.socket) -> None:
+    """Discard replies from an earlier request before issuing a new one."""
+    sock.setblocking(False)
     try:
-        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        sock.bind(("", _RESPONSE_PORT))
+        # Bounded drain: avoid an infinite loop if unsolicited packets arrive.
+        for _ in range(64):
+            try:
+                sock.recvfrom(4096)
+            except BlockingIOError:
+                break
+    finally:
         sock.settimeout(_TIMEOUT_SECONDS)
-    except OSError:
-        sock.close()
-        raise
-    return sock
+
+
+@contextmanager
+def _listen():
+    """Share one UDP 4002 receiver between discovery and power reads."""
+    global _RECEIVER
+    with _RECEIVER_LOCK:
+        if _RECEIVER is None or _RECEIVER.fileno() < 0:
+            _RECEIVER = _create_receiver()
+        _drain_pending(_RECEIVER)
+        yield _RECEIVER
+
+
+def _close_receiver() -> None:
+    """Release the reserved UDP reply port when Home Assistant stops."""
+    global _RECEIVER
+    with _RECEIVER_LOCK:
+        if _RECEIVER is not None:
+            _RECEIVER.close()
+            _RECEIVER = None
 
 
 def _parse_msg(packet: bytes) -> tuple[str | None, dict[str, Any]]:
@@ -318,3 +375,7 @@ def async_register_lan_power(hass: HomeAssistant) -> None:
     """Register once, in the integration's existing setup lifecycle."""
     websocket_api.async_register_command(hass, websocket_power_get)
     websocket_api.async_register_command(hass, websocket_power_set)
+    hass.bus.async_listen_once(
+        EVENT_HOMEASSISTANT_STOP,
+        lambda _: hass.async_add_executor_job(_close_receiver),
+    )

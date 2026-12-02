@@ -149,6 +149,8 @@ class GoveeLedPlayer extends HTMLElement {
     this._powerSource ||= null;
     this._lanStatus ||= "untested";
     this._bleStatus ||= "untested";
+    this._lanError ||= null;
+    this._bleError ||= null;
     this._nextPowerCheck ||= 0;
     this._previewFrame ||= 0;
     this._brightness ??= 100;
@@ -401,7 +403,11 @@ class GoveeLedPlayer extends HTMLElement {
         status === "down" ? "KO" : "non vérifié";
       const ip = id === "indicator-lan" && success && this._powerHost
         ? " · IP : " + this._powerHost : "";
-      const title = label + " : " + description + ip;
+      const error = status === "down" ? (
+        id === "indicator-lan" ? this._lanError : this._bleError
+      ) : null;
+      const title = label + " : " + description + ip +
+        (error ? " · " + error : "");
       element.classList?.toggle("ok", success);
       element.title = title;
       element.setAttribute?.("aria-label", title);
@@ -410,6 +416,8 @@ class GoveeLedPlayer extends HTMLElement {
 
   _updateTransportStatus(reply) {
     const source = reply?.transport;
+    this._lanError = reply?.lan_error || null;
+    this._bleError = reply?.ble_error || null;
     this._lanStatus = reply?.lan_status || (
       source === "lan" ? (reply?.verified === false ? "sent" : "ok") :
       reply?.lan_error ? "down" : "untested"
