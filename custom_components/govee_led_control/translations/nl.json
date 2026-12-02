@@ -51,18 +51,20 @@
   "options": {
     "error": {
       "invalid_topology": "Dit is geen geldige H6069 Shape Recognition-paneelindeling.",
-      "topology_count_mismatch": "De geïmporteerde indeling bevat een ander aantal panelen."
+      "topology_count_mismatch": "De geïmporteerde indeling bevat een ander aantal panelen.",
+      "invalid_ip": "Voer een geldig lokaal IPv4-adres in of laat dit veld leeg."
     },
     "step": {
       "init": {
         "title": "Modelopties",
-        "description": "Wijzigingen herladen alleen dit apparaat. Herladen verzendt nooit automatisch een fysiek frame. Voor H6069 wordt een optionele vastgelegde Shape Recognition-Base64-waarde strikt gecontroleerd.",
+        "description": "Alleen dit apparaat wordt herladen. Geef voor H70B3 het LAN-IP-adres op of laat het veld leeg voor automatische detectie. Bluetooth blijft beschikbaar als back-up.",
         "data": {
           "panel_count": "Aantal H6069-panelen",
           "topology_pt": "Shape Recognition-paneelindeling (Base64, optioneel)",
           "create_pixel_entities": "Maak 520 afzonderlijke H70B3-ledentiteiten",
           "debounce_ms": "Voeg losse wijzigingen samen gedurende (ms)",
-          "idle_disconnect_seconds": "Verbreek Bluetooth na inactiviteit (s)"
+          "idle_disconnect_seconds": "Verbreek Bluetooth na inactiviteit (s)",
+          "lan_ip": "LAN-IP van H70B3 (optioneel; leeg = automatisch zoeken)"
         }
       }
     }
