@@ -151,12 +151,19 @@ class GoveeLedPlayer extends HTMLElement {
     this._bleStatus ||= "untested";
     this._lanError ||= null;
     this._bleError ||= null;
+    // Last observed result per transport, independent of the current power path.
+    this._transportLastSeen ||= { lan: 0, ble: 0 };
+    this._transportLastSuccess ||= { lan: 0, ble: 0 };
+    this._transportRemembered ||= { lan: false, ble: false };
+    this._transportFailures ||= { lan: 0, ble: 0 };
+    this._transportRecoveries ||= { lan: 0, ble: 0 };
     this._nextPowerCheck ||= 0;
     this._previewFrame ||= 0;
     this._brightness ??= 100;
     this._brightnessLoaded ??= false;
     this._brightnessLoading ??= false;
     this._brightnessTouched ??= false;
+    if (this._hass) this._restoreTransportStatus();
     this._render();
     if (this.isConnected && this._hass) this._loadGallery();
   }
@@ -164,6 +171,7 @@ class GoveeLedPlayer extends HTMLElement {
   set hass(value) {
     const initial = !this._hass;
     this._hass = value;
+    this._restoreTransportStatus();
     if (initial && this.isConnected) this._loadGallery();
     if (this.isConnected) void this._loadBrightness();
     this._renderPowerButton();
@@ -385,15 +393,109 @@ class GoveeLedPlayer extends HTMLElement {
     return request;
   }
 
+  _transportMemoryKey() {
+    // Each H70B3 has separate history, even if several Player cards are used.
+    if (!this.config || !this._hass) return null;
+    const entryId = this._entryId("h70b3");
+    return entryId ? "govee-led-player:transport:" + entryId : null;
+  }
+
+  _restoreTransportStatus() {
+    const key = this._transportMemoryKey();
+    if (!key || this._transportMemoryKeyLoaded === key) return;
+    this._transportMemoryKeyLoaded = key;
+    try {
+      const record = JSON.parse(window.localStorage?.getItem(key) || "null");
+      if (!record || record.version !== 1) return;
+      const now = Date.now();
+      this._transportLastSeen ||= { lan: 0, ble: 0 };
+      this._transportLastSuccess ||= { lan: 0, ble: 0 };
+      this._transportRemembered ||= { lan: false, ble: false };
+      for (const kind of ["lan", "ble"]) {
+        const saved = record[kind];
+        if (!saved || !["ok", "down", "sent"].includes(saved.status) ||
+            !Number.isFinite(saved.time) || saved.time > now ||
+            now - saved.time > 30 * 60 * 1000) continue;
+        this[kind === "lan" ? "_lanStatus" : "_bleStatus"] = saved.status;
+        this[kind === "lan" ? "_lanError" : "_bleError"] =
+          typeof saved.error === "string" ? saved.error : null;
+        this._transportLastSeen[kind] = saved.time;
+        this._transportLastSuccess[kind] = Number.isFinite(saved.success) ?
+          saved.success : (saved.status === "ok" ? saved.time : 0);
+        this._transportRemembered[kind] = true;
+      }
+      if (typeof record.host === "string" && record.host.length <= 45) {
+        this._powerHost = record.host;
+      }
+    } catch (_) {
+      // Storage can be disabled or inaccessible (private browsing / kiosk).
+    }
+  }
+
+  _saveTransportStatus() {
+    const key = this._transportMemoryKey();
+    if (!key) return;
+    try {
+      const record = { version: 1, host: this._powerHost || null };
+      for (const kind of ["lan", "ble"]) {
+        record[kind] = {
+          status: this[kind === "lan" ? "_lanStatus" : "_bleStatus"] || "untested",
+          error: this[kind === "lan" ? "_lanError" : "_bleError"] || null,
+          time: this._transportLastSeen?.[kind] || 0,
+          success: this._transportLastSuccess?.[kind] || 0,
+        };
+      }
+      window.localStorage?.setItem(key, JSON.stringify(record));
+    } catch (_) {
+      // Failure to cache UI status must never affect power control.
+    }
+  }
+
+  _observeTransport(kind, value, error) {
+    if (!["ok", "down", "sent"].includes(value)) return;
+    const field = kind === "lan" ? "_lanStatus" : "_bleStatus";
+    const errorField = kind === "lan" ? "_lanError" : "_bleError";
+    this._transportFailures ||= { lan: 0, ble: 0 };
+    this._transportRecoveries ||= { lan: 0, ble: 0 };
+    this._transportLastSeen ||= { lan: 0, ble: 0 };
+    this._transportLastSuccess ||= { lan: 0, ble: 0 };
+    this._transportRemembered ||= { lan: false, ble: false };
+    const previous = this[field] || "untested";
+    if (value === "down") {
+      this._transportFailures[kind] += 1;
+      this._transportRecoveries[kind] = 0;
+      // Do not turn green -> grey on a single transient timeout.
+      if (!["ok", "sent"].includes(previous) ||
+          this._transportFailures[kind] >= 3) this[field] = "down";
+      this[errorField] = error || null;
+    } else {
+      this._transportFailures[kind] = 0;
+      // A sent-only (unverified) write cannot recover a known outage.
+      if (value === "ok") {
+        this._transportLastSuccess[kind] = Date.now();
+        this._transportRecoveries[kind] += 1;
+      } else {
+        this._transportRecoveries[kind] = 0;
+      }
+      // After a confirmed outage require two verified successes to recover.
+      if (previous !== "down" || this._transportRecoveries[kind] >= 2) {
+        // An unverified write must not downgrade an earlier verified read.
+        if (value !== "sent" || previous !== "ok") this[field] = value;
+      }
+      this[errorField] = null;
+    }
+    this._transportLastSeen[kind] = Date.now();
+    this._transportRemembered[kind] = false;
+  }
+
   _renderTransportIndicators() {
-    // Grey means unavailable/not yet checked, not necessarily disconnected.
-    // Green denotes a successful query or transmission on that transport;
-    // a BLE write without readback is still explicitly labelled unverified.
+    // Each icon displays its own last observed status, not the current
+    // preferred power transport. An untested protocol never resets the other.
     const definitions = [
-      ["indicator-lan", "Wi-Fi / LAN", this._lanStatus],
-      ["indicator-ble", "Bluetooth", this._bleStatus],
+      ["indicator-lan", "Wi-Fi / LAN", this._lanStatus, "lan"],
+      ["indicator-ble", "Bluetooth", this._bleStatus, "ble"],
     ];
-    for (const [id, label, value] of definitions) {
+    for (const [id, label, value, kind] of definitions) {
       const element = this.shadowRoot?.getElementById(id);
       if (!element) continue;
       const status = ["ok", "down", "sent"].includes(value) ? value : "untested";
@@ -404,10 +506,20 @@ class GoveeLedPlayer extends HTMLElement {
       const ip = id === "indicator-lan" && success && this._powerHost
         ? " · IP : " + this._powerHost : "";
       const error = status === "down" ? (
-        id === "indicator-lan" ? this._lanError : this._bleError
+        kind === "lan" ? this._lanError : this._bleError
       ) : null;
-      const title = label + " : " + description + ip +
-        (error ? " · " + error : "");
+      const time = status === "ok" && this._transportLastSuccess?.[kind] ?
+        this._transportLastSuccess[kind] : this._transportLastSeen?.[kind];
+      const lastTest = time ? " · " +
+        (status === "ok" ? "Dernier succès : " : "Dernier test : ") +
+        new Date(time).toLocaleTimeString("fr-FR", { hour:"2-digit", minute:"2-digit" }) : "";
+      const remembered = this._transportRemembered?.[kind] ?
+        " · État mémorisé (en attente de confirmation)" : "";
+      const failures = this._transportFailures?.[kind] || 0;
+      const unstable = success && failures ?
+        " · " + failures + " échec(s) récent(s) sur 3" : "";
+      const title = label + " : " + description + ip + lastTest +
+        remembered + unstable + (error ? " · " + error : "");
       element.classList?.toggle("ok", success);
       element.title = title;
       element.setAttribute?.("aria-label", title);
@@ -416,16 +528,20 @@ class GoveeLedPlayer extends HTMLElement {
 
   _updateTransportStatus(reply) {
     const source = reply?.transport;
-    this._lanError = reply?.lan_error || null;
-    this._bleError = reply?.ble_error || null;
-    this._lanStatus = reply?.lan_status || (
+    const lan = reply?.lan_status || (
       source === "lan" ? (reply?.verified === false ? "sent" : "ok") :
       reply?.lan_error ? "down" : "untested"
     );
-    this._bleStatus = reply?.ble_status || (
+    const ble = reply?.ble_status || (
       source === "ble" ? (reply?.verified === false ? "sent" : "ok") :
       reply?.ble_error ? "down" : "untested"
     );
+    this._observeTransport("lan", lan, reply?.lan_error);
+    this._observeTransport("ble", ble, reply?.ble_error);
+    if (typeof reply?.host === "string" && reply.host) {
+      this._powerHost = reply.host;
+    }
+    this._saveTransportStatus();
   }
 
   _renderPowerButton() {
@@ -471,7 +587,8 @@ class GoveeLedPlayer extends HTMLElement {
     try {
       const reply = await this._hass.callWS(request);
       this._powerOn = typeof reply.on === "boolean" ? reply.on : null;
-      this._powerHost = reply.host;
+      // Keep the last known LAN address even when falling back to Bluetooth.
+      if (reply.host) this._powerHost = reply.host;
       this._powerSource = reply.transport || "lan";
       this._updateTransportStatus(reply);
       this._powerError = reply.transport === "unavailable"
@@ -484,8 +601,7 @@ class GoveeLedPlayer extends HTMLElement {
     } catch (error) {
       this._powerOn = null;
       this._powerSource = "unavailable";
-      this._lanStatus = "untested";
-      this._bleStatus = "untested";
+      // WebSocket failures do not prove either transport has failed.
       this._powerError = error?.message || "LAN et Bluetooth indisponibles";
       this._nextPowerCheck = Date.now() + 60000;
     } finally {
@@ -508,7 +624,7 @@ class GoveeLedPlayer extends HTMLElement {
     try {
       const reply = await this._hass.callWS(request);
       this._powerOn = typeof reply.on === "boolean" ? reply.on : null;
-      this._powerHost = reply.host;
+      if (reply.host) this._powerHost = reply.host;
       this._powerSource = reply.transport || "lan";
       this._updateTransportStatus(reply);
       this._powerError = null;
@@ -520,8 +636,7 @@ class GoveeLedPlayer extends HTMLElement {
         !reply.verified);
     } catch (error) {
       this._powerError = error?.message || "Commande LAN / Bluetooth impossible";
-      this._lanStatus = "untested";
-      this._bleStatus = "untested";
+      // Preserve last observed transport states on WebSocket errors.
       this._statusUpdate(this._powerError, true);
     } finally {
       this._powerBusy = false;
