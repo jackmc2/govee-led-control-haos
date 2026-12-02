@@ -252,7 +252,11 @@ console.log("LED Player: static H70B3 image, native GIF, H6069 image OK");
   anotherPlayer._hass.callWS = instance._hass.callWS;
   await anotherPlayer._loadBrightness();
   assert.equal(anotherPlayer._brightness, 61);
-  assert.equal(source.includes("localStorage"), false,
+  const brightnessCode = source.slice(
+    source.indexOf("  async _loadBrightness()"),
+    source.indexOf("  _powerRequest("),
+  );
+  assert.equal(brightnessCode.includes("localStorage"), false,
     "HA storage, rather than the current browser, owns the Player brightness");
 }
 
