@@ -30,7 +30,7 @@ Le proxy n'est **pas obligatoire** si Home Assistant dispose déjà d'un adaptat
 | Envoi d'un **GIF natif** depuis LED Studio ou LED Player | Un seul transfert BLE via `upload_native_gif` | **Lecture autonome sur le H70B3**, même après fermeture de la page |
 | Changement d'effet dans **Govee Home** après un GIF | Aucune nouvelle transmission imposée par HAOS | Le nouvel effet choisi dans l'application reste actif |
 | Prévisualisation GIF dans les cartes | **Aucune transmission BLE** | Animation jouée uniquement dans le navigateur |
-| Marche / Arrêt depuis LED Player | **Aucune transmission BLE** | Commande LAN, avec « LAN Control » activé dans Govee Home |
+| Marche / Arrêt depuis LED Player | **Secours BLE si LAN indisponible** | Commande LAN prioritaire ; essai BLE authentifié si échec LAN. La commande BLE H70B3 est **à valider physiquement**. |
 
 **Validation matérielle effectuée le 21 novembre 2026** : envoi d'un GIF natif, lecture maintenue après fermeture de LED Studio et reprise du contrôle depuis Govee Home. Cela confirme le fonctionnement sur **l'appareil testé**, sans garantir tous les firmwares ni tous les GIF possibles.
 
@@ -73,6 +73,16 @@ L'assistant de configuration **Ajouter un appareil** propose une option **Actual
 Le bouton **Actualiser** relit les annonces déjà remontées à Home Assistant ; il ne déclenche pas nécessairement un nouveau balayage radio.
 
 Pour aller plus loin : [ESPHome Bluetooth Proxy](https://esphome.io/components/bluetooth_proxy/) et [détails du transfert GIF natif](NATIVE_GIF_EXPERIMENT.md).
+
+## Secours marche/arrêt LAN → Bluetooth (depuis v0.5.24)
+
+- LED Player commence par interroger l'état via **UDP 4003/4002**. Si le LAN est indisponible (notamment **Errno 98** : port local 4002 occupé), il tente **AA 01** sur une session Bluetooth authentifiée.
+- Si l'état est lisible en Bluetooth, le bouton unique peut allumer/éteindre en utilisant le même ordre de priorité LAN puis Bluetooth.
+- Si le firmware ne fournit pas d'état BLE fiable, le bouton unique reste désactivé : deux commandes **Allumer / Éteindre** apparaissent pour choisir explicitement l'action, sans déduire l'état de la dernière commande envoyée.
+- La commande Bluetooth expérimentale est **33 01 01** (allumer) ou **33 01 00** (éteindre), avec trame de 20 octets, somme XOR et chiffrement de session déjà utilisés par les transferts de l'intégration.
+- Après chaque commande ou interrogation, la session BLE est **systématiquement libérée**. Les interrogations Bluetooth sont limitées dans le Player (60 s en cas d'échec LAN, au lieu de 15 s).
+- Une transmission non confirmée n'est **jamais** affichée comme état certain. Un ordre LAN déjà envoyé, mais dont la réponse n'a pu être vérifiée, **n'est pas répété** sur Bluetooth.
+- Cette fonctionnalité ne modifie aucun pixel ni aucun GIF autonome. La **commande BLE H70B3 est encore à confirmer sur le matériel réel** : les tests CI valident le format, la logique de secours et la fermeture du canal, pas l'acceptation de ces commandes par chaque firmware.
 
 ## Portée de la validation
 
