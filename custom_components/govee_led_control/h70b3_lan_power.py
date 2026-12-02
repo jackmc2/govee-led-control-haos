@@ -18,7 +18,7 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant
 
-from .const import DATA_RUNTIMES, DOMAIN, MODEL_H70B3
+from .const import CONF_LAN_IP, DATA_RUNTIMES, DOMAIN, MODEL_H70B3
 
 _DISCOVERY_ADDR = ("239.255.255.250", 4001)
 _CONTROL_PORT = 4003
@@ -91,8 +91,8 @@ def discover_host(ble_mac: str) -> str:
             # The packet source is authoritative; don't trust an advertised IP.
             return validate_host(address[0])
     raise ConnectionError(
-        "H70B3 non découvert sur le LAN. Ajoutez lan_ip: 192.168.1.50 "
-        "dans la carte LED Player si l'adresse est toujours celle du rideau."
+        "H70B3 non découvert sur le LAN. Définissez l'adresse IP LAN dans les "
+        "options de l'appareil H70B3 (Govee LED Control) si elle est connue."
     )
 
 
@@ -134,6 +134,23 @@ def _runtime(hass: HomeAssistant, entry_id: str) -> Any:
     if runtime is None or runtime.spec.key != MODEL_H70B3:
         raise ValueError("Aucune entrée H70B3 correspondant à LED Player")
     return runtime
+
+
+def resolve_lan_ip(
+    hass: HomeAssistant, entry_id: str, card_ip: str | None
+) -> str | None:
+    """Card override > H70B3 integration setting > automatic discovery.
+
+    Centralizing this setting avoids requiring an IP address in each
+    Lovelace card. Blank integration option preserves auto-discovery.
+    """
+    if card_ip and card_ip.strip():
+        return validate_host(card_ip)
+    entry = hass.config_entries.async_get_entry(entry_id)
+    if entry is None:
+        return None
+    configured = str(entry.options.get(CONF_LAN_IP, "")).strip()
+    return validate_host(configured) if configured else None
 
 
 def _host_for(entry_id: str, ble_mac: str, configured: str | None) -> str:
@@ -189,7 +206,7 @@ async def _get_power_with_fallback(
         result = await hass.async_add_executor_job(
             _get_sync, entry_id, ble_mac, configured
         )
-        return {**result, "transport": "lan"}
+        return {**result, "transport": "lan", "lan_status": "ok", "ble_status": "untested"}
     except (ConnectionError, OSError) as lan_error:
         try:
             power = await runtime.controller.transport.async_read_power()
@@ -197,12 +214,15 @@ async def _get_power_with_fallback(
             return {
                 "host": None, "on": None, "verified": False,
                 "transport": "unavailable",
+                "lan_status": "down",
+                "ble_status": "down",
                 "lan_error": str(lan_error),
                 "ble_error": str(ble_error),
             }
         return {
             "host": None, "on": power, "verified": True,
-            "transport": "ble", "lan_error": str(lan_error),
+            "transport": "ble", "lan_status": "down",
+            "ble_status": "ok", "lan_error": str(lan_error),
         }
 
 
@@ -220,7 +240,7 @@ async def _set_power_with_fallback(
         result = await hass.async_add_executor_job(
             _set_sync, entry_id, ble_mac, configured, turn_on
         )
-        return {**result, "transport": "lan", "requested": turn_on}
+        return {**result, "transport": "lan", "requested": turn_on, "lan_status": "ok" if result.get("verified") else "sent", "ble_status": "untested"}
     except (ConnectionError, OSError) as lan_error:
         try:
             actual, verified = await runtime.controller.transport.async_write_power(
@@ -236,6 +256,8 @@ async def _set_power_with_fallback(
             "requested": turn_on,
             "verified": verified,
             "transport": "ble",
+            "lan_status": "down",
+            "ble_status": "ok" if verified else "sent",
             "lan_error": str(lan_error),
         }
 
@@ -256,7 +278,8 @@ async def websocket_power_get(
     try:
         async with _POWER_LOCK:
             result = await _get_power_with_fallback(
-                hass, msg["config_entry_id"], msg.get("lan_ip")
+                hass, msg["config_entry_id"],
+                resolve_lan_ip(hass, msg["config_entry_id"], msg.get("lan_ip")),
             )
     except (ValueError, ConnectionError, OSError) as err:
         connection.send_error(msg["id"], "lan_power_unavailable", str(err))
@@ -281,7 +304,9 @@ async def websocket_power_set(
     try:
         async with _POWER_LOCK:
             result = await _set_power_with_fallback(
-                hass, msg["config_entry_id"], msg.get("lan_ip"), msg["on"]
+                hass, msg["config_entry_id"],
+                resolve_lan_ip(hass, msg["config_entry_id"], msg.get("lan_ip")),
+                msg["on"],
             )
     except (ValueError, ConnectionError, OSError) as err:
         connection.send_error(msg["id"], "lan_power_unavailable", str(err))

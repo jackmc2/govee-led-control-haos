@@ -147,6 +147,8 @@ class GoveeLedPlayer extends HTMLElement {
     this._powerLoading ||= false;
     this._powerOn ??= null;
     this._powerSource ||= null;
+    this._lanStatus ||= "untested";
+    this._bleStatus ||= "untested";
     this._nextPowerCheck ||= 0;
     this._previewFrame ||= 0;
     this._brightness ??= 100;
@@ -208,6 +210,7 @@ class GoveeLedPlayer extends HTMLElement {
       ".eyebrow { color:#a998ff; font-weight:700; font-size:10px; letter-spacing:.14em; text-transform:uppercase; }",
       "h2,h3,p { margin:0; } h2 { font-size:23px; letter-spacing:-.035em; margin-top:3px; } h3 { font-size:17px; margin-bottom:4px; }",
       ".muted { color:#9aa2b9; font-size:12px; } .head-actions { display:flex; align-items:center; justify-content:flex-end; flex:none; } .refresh,.power { background:rgba(255,255,255,.08); color:#f3f0ff; border-radius:9px; white-space:nowrap; } .refresh { padding:8px 12px; font-size:12px; min-height:34px; } .power { min-height:58px; padding:14px 18px; font-size:14px; font-weight:700; border:1px solid rgba(255,255,255,.12); } .power.is-on { border-color:rgba(64,205,139,.65); color:#8af6c0; background:rgba(20,137,78,.15); } .power.is-off { border-color:rgba(255,255,255,.16); } .power:not(:disabled):hover { filter:brightness(1.16); }",
+      ".head-actions { gap:8px; flex-wrap:wrap; } .transport-indicators { display:flex; gap:9px; align-items:center; flex:none; } .transport-indicator { display:inline-flex; justify-content:center; align-items:center; color:#858b99; width:20px; height:24px; } .transport-indicator ha-icon { --mdc-icon-size:20px; } .transport-indicator.ok,.transport-indicator.sent { color:#51d58b; }",
       ".power-alternatives { display:flex; flex-direction:column; gap:6px; min-width:125px; } .power-alternatives[hidden] { display:none !important; } .power-alternatives button { border-radius:9px; color:#f4f0ff; min-height:32px; padding:6px 10px; font-size:12px; font-weight:700; background:rgba(134,108,255,.22); border:1px solid rgba(134,108,255,.45); } .power-alternatives button:disabled { opacity:.42; }",
       ".layout { display:flex; flex-direction:column; gap:16px; min-width:0; } .gallery { min-width:0; } .filter-bar { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px; }",
       ".filters { display:flex; gap:6px; flex-wrap:wrap; min-width:0; }",
@@ -250,6 +253,10 @@ class GoveeLedPlayer extends HTMLElement {
       '<div class="head"><div><span class="eyebrow">Bibliothèque Govee</span>' +
       "<h2>" + playerEscape(this.config.title || "LED Player") + "</h2></div>" +
       '<div class="head-actions">' +
+      '<div class="transport-indicators" aria-label="État des transports du H70B3">' +
+      '<span id="indicator-lan" class="transport-indicator" role="img" aria-label="LAN : non testé" title="LAN : non testé"><ha-icon icon="mdi:wifi"></ha-icon></span>' +
+      '<span id="indicator-ble" class="transport-indicator" role="img" aria-label="Bluetooth : non testé" title="Bluetooth : non testé"><ha-icon icon="mdi:bluetooth"></ha-icon></span>' +
+      '</div>' +
       '<button class="power" id="power" type="button" disabled title="État Marche / Arrêt via LAN ou Bluetooth">⏻ Marche / Arrêt</button>' +
       '<div class="power-alternatives" id="power-alternatives" hidden>' +
       '<button id="power-on" type="button" title="Allumer : LAN puis Bluetooth">⏻ Allumer</button>' +
@@ -376,7 +383,45 @@ class GoveeLedPlayer extends HTMLElement {
     return request;
   }
 
+  _renderTransportIndicators() {
+    // Grey means unavailable/not yet checked, not necessarily disconnected.
+    // Green denotes a successful query or transmission on that transport;
+    // a BLE write without readback is still explicitly labelled unverified.
+    const definitions = [
+      ["indicator-lan", "Wi-Fi / LAN", this._lanStatus],
+      ["indicator-ble", "Bluetooth", this._bleStatus],
+    ];
+    for (const [id, label, value] of definitions) {
+      const element = this.shadowRoot?.getElementById(id);
+      if (!element) continue;
+      const status = ["ok", "down", "sent"].includes(value) ? value : "untested";
+      const success = status === "ok" || status === "sent";
+      const description = status === "ok" ? "OK" :
+        status === "sent" ? "commande transmise (état non confirmé)" :
+        status === "down" ? "KO" : "non vérifié";
+      const ip = id === "indicator-lan" && success && this._powerHost
+        ? " · IP : " + this._powerHost : "";
+      const title = label + " : " + description + ip;
+      element.classList?.toggle("ok", success);
+      element.title = title;
+      element.setAttribute?.("aria-label", title);
+    }
+  }
+
+  _updateTransportStatus(reply) {
+    const source = reply?.transport;
+    this._lanStatus = reply?.lan_status || (
+      source === "lan" ? (reply?.verified === false ? "sent" : "ok") :
+      reply?.lan_error ? "down" : "untested"
+    );
+    this._bleStatus = reply?.ble_status || (
+      source === "ble" ? (reply?.verified === false ? "sent" : "ok") :
+      reply?.ble_error ? "down" : "untested"
+    );
+  }
+
   _renderPowerButton() {
+    this._renderTransportIndicators();
     const button = this.shadowRoot?.getElementById("power");
     if (!button) return;
     const known = typeof this._powerOn === "boolean";
@@ -420,6 +465,7 @@ class GoveeLedPlayer extends HTMLElement {
       this._powerOn = typeof reply.on === "boolean" ? reply.on : null;
       this._powerHost = reply.host;
       this._powerSource = reply.transport || "lan";
+      this._updateTransportStatus(reply);
       this._powerError = reply.transport === "unavailable"
         ? "LAN : " + (reply.lan_error || "indisponible") +
           " ; Bluetooth : " + (reply.ble_error || "état non disponible")
@@ -430,6 +476,8 @@ class GoveeLedPlayer extends HTMLElement {
     } catch (error) {
       this._powerOn = null;
       this._powerSource = "unavailable";
+      this._lanStatus = "untested";
+      this._bleStatus = "untested";
       this._powerError = error?.message || "LAN et Bluetooth indisponibles";
       this._nextPowerCheck = Date.now() + 60000;
     } finally {
@@ -454,6 +502,7 @@ class GoveeLedPlayer extends HTMLElement {
       this._powerOn = typeof reply.on === "boolean" ? reply.on : null;
       this._powerHost = reply.host;
       this._powerSource = reply.transport || "lan";
+      this._updateTransportStatus(reply);
       this._powerError = null;
       const via = this._powerSource === "ble" ? "Bluetooth" : "LAN";
       this._statusUpdate(reply.verified
@@ -463,6 +512,8 @@ class GoveeLedPlayer extends HTMLElement {
         !reply.verified);
     } catch (error) {
       this._powerError = error?.message || "Commande LAN / Bluetooth impossible";
+      this._lanStatus = "untested";
+      this._bleStatus = "untested";
       this._statusUpdate(this._powerError, true);
     } finally {
       this._powerBusy = false;

@@ -51,18 +51,20 @@
   "options": {
     "error": {
       "invalid_topology": "This is not a valid H6069 Shape Recognition topology.",
-      "topology_count_mismatch": "The imported topology has a different panel count."
+      "topology_count_mismatch": "The imported topology has a different panel count.",
+      "invalid_ip": "Enter a valid local IPv4 address (or leave it blank)."
     },
     "step": {
       "init": {
         "title": "Model options",
-        "description": "Changes reload only this device. Reloading never transmits a physical frame. For H6069, an optional captured Shape Recognition Base64 value is strictly validated before use.",
+        "description": "Changes reload only this device. Enter a LAN IPv4 for H70B3 power control, or leave it blank for automatic discovery; Bluetooth remains the backup.",
         "data": {
           "panel_count": "Number of H6069 panels",
           "topology_pt": "Shape Recognition topology (Base64, optional)",
           "create_pixel_entities": "Create 520 individual H70B3 LED entities",
           "debounce_ms": "Combine individual changes for (ms)",
-          "idle_disconnect_seconds": "Disconnect Bluetooth after inactivity (s)"
+          "idle_disconnect_seconds": "Disconnect Bluetooth after inactivity (s)",
+          "lan_ip": "H70B3 LAN IP (optional; blank = automatic discovery)"
         }
       }
     }
