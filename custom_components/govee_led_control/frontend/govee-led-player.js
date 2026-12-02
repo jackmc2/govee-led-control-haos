@@ -210,7 +210,7 @@ class GoveeLedPlayer extends HTMLElement {
       ".eyebrow { color:#a998ff; font-weight:700; font-size:10px; letter-spacing:.14em; text-transform:uppercase; }",
       "h2,h3,p { margin:0; } h2 { font-size:23px; letter-spacing:-.035em; margin-top:3px; } h3 { font-size:17px; margin-bottom:4px; }",
       ".muted { color:#9aa2b9; font-size:12px; } .head-actions { display:flex; align-items:center; justify-content:flex-end; flex:none; } .refresh,.power { background:rgba(255,255,255,.08); color:#f3f0ff; border-radius:9px; white-space:nowrap; } .refresh { padding:8px 12px; font-size:12px; min-height:34px; } .power { min-height:58px; padding:14px 18px; font-size:14px; font-weight:700; border:1px solid rgba(255,255,255,.12); } .power.is-on { border-color:rgba(64,205,139,.65); color:#8af6c0; background:rgba(20,137,78,.15); } .power.is-off { border-color:rgba(255,255,255,.16); } .power:not(:disabled):hover { filter:brightness(1.16); }",
-      ".head-actions { gap:8px; flex-wrap:wrap; } .transport-indicators { display:flex; gap:5px; align-items:center; flex:none; } .transport-indicator { display:flex; justify-content:center; align-items:center; width:27px; height:27px; border-radius:8px; color:#9ca4b9; border:1px solid rgba(255,255,255,.13); background:rgba(255,255,255,.055); } .transport-indicator ha-icon { --mdc-icon-size:17px; } .transport-indicator.ok { color:#8af6c0; border-color:rgba(64,205,139,.45); background:rgba(20,137,78,.13); } .transport-indicator.down { color:#ff9fac; border-color:rgba(242,100,121,.4); background:rgba(205,55,77,.12); } .transport-indicator.sent { color:#ffda8b; border-color:rgba(235,174,66,.4); background:rgba(222,160,40,.12); }",
+      ".head-actions { gap:8px; flex-wrap:wrap; } .transport-indicators { display:flex; gap:9px; align-items:center; flex:none; } .transport-indicator { display:inline-flex; justify-content:center; align-items:center; color:#858b99; width:20px; height:24px; } .transport-indicator ha-icon { --mdc-icon-size:20px; } .transport-indicator.ok,.transport-indicator.sent { color:#51d58b; }",
       ".power-alternatives { display:flex; flex-direction:column; gap:6px; min-width:125px; } .power-alternatives[hidden] { display:none !important; } .power-alternatives button { border-radius:9px; color:#f4f0ff; min-height:32px; padding:6px 10px; font-size:12px; font-weight:700; background:rgba(134,108,255,.22); border:1px solid rgba(134,108,255,.45); } .power-alternatives button:disabled { opacity:.42; }",
       ".layout { display:flex; flex-direction:column; gap:16px; min-width:0; } .gallery { min-width:0; } .filter-bar { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px; }",
       ".filters { display:flex; gap:6px; flex-wrap:wrap; min-width:0; }",
@@ -384,23 +384,25 @@ class GoveeLedPlayer extends HTMLElement {
   }
 
   _renderTransportIndicators() {
-    // These are statuses of the LAST LAN/BLE power operation. "Not tested"
-    // is not the same as disconnected: when LAN works we leave BLE untouched.
+    // Grey means unavailable/not yet checked, not necessarily disconnected.
+    // Green denotes a successful query or transmission on that transport;
+    // a BLE write without readback is still explicitly labelled unverified.
     const definitions = [
-      ["indicator-lan", "LAN (Wi-Fi local)", this._lanStatus],
+      ["indicator-lan", "Wi-Fi / LAN", this._lanStatus],
       ["indicator-ble", "Bluetooth", this._bleStatus],
     ];
     for (const [id, label, value] of definitions) {
       const element = this.shadowRoot?.getElementById(id);
       if (!element) continue;
       const status = ["ok", "down", "sent"].includes(value) ? value : "untested";
-      const description = status === "ok" ? "disponible" :
-        status === "down" ? "indisponible" :
-        status === "sent" ? "commande envoyée, état non confirmé" : "non vérifié";
-      const title = label + " : " + description;
-      for (const cls of ["ok", "down", "sent"]) {
-        element.classList?.toggle(cls, status === cls);
-      }
+      const success = status === "ok" || status === "sent";
+      const description = status === "ok" ? "OK" :
+        status === "sent" ? "commande transmise (état non confirmé)" :
+        status === "down" ? "KO" : "non vérifié";
+      const ip = id === "indicator-lan" && success && this._powerHost
+        ? " · IP : " + this._powerHost : "";
+      const title = label + " : " + description + ip;
+      element.classList?.toggle("ok", success);
       element.title = title;
       element.setAttribute?.("aria-label", title);
     }
