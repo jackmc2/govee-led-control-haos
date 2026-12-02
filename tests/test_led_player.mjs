@@ -390,3 +390,105 @@ console.log("LED Player: static H70B3 image, native GIF, H6069 image OK");
   instance.disconnectedCallback();
   assert.equal(timers.size, 0, "unmount stops the thumbnail loop");
 }
+
+
+// LAN status errors (including errno 98 on UDP 4002) must not strand the
+// user with a permanently disabled button: offer explicit LAN->BLE actions.
+{
+  const { instance, calls } = fixture({ id:"still", kind:"art", target:"h70b3", colors });
+  const nodes = new Map();
+  const element = (id) => {
+    if (!nodes.has(id)) nodes.set(id, {
+      id, disabled:false, hidden:true, textContent:"", title:"",
+      classList: { toggle() {} },
+    });
+    return nodes.get(id);
+  };
+  element("power-alternatives").querySelector = (selector) => element(selector.slice(1));
+  instance.shadowRoot = { getElementById: element };
+  instance._powerOn = null;
+  instance._powerBusy = false;
+  instance._powerLoading = false;
+  const requests = [];
+  instance._hass.callWS = async (request) => {
+    requests.push(request);
+    if (request.type === "govee_led_control/power/get") {
+      return {
+        host:null, on:null, verified:false, transport:"unavailable",
+        lan_error:"[Errno 98] Address already in use",
+        ble_error:"AA01 unsupported",
+      };
+    }
+    return {
+      host:null, on:null, requested:request.on, verified:false, transport:"ble",
+    };
+  };
+  await instance._refreshPower();
+  assert.equal(instance._powerOn, null, "unknown state is never inferred");
+  assert.equal(element("power").disabled, true, "single toggle stays safe");
+  assert.equal(element("power-alternatives").hidden, false, "show explicit actions");
+  assert.equal(element("power-on").disabled, false);
+  assert.equal(element("power-off").disabled, false);
+  assert.match(element("power").title, /Errno 98/);
+  assert.match(element("power").title, /AA01 unsupported/);
+  assert.equal(instance._powerSource, "unavailable");
+  assert.ok(instance._nextPowerCheck >= Date.now() + 58000,
+    "degraded Bluetooth probing is throttled");
+
+  await instance._setPowerExplicit(true);
+  assert.equal(requests[1].type, "govee_led_control/power/set");
+  assert.equal(requests[1].on, true);
+  assert.equal(instance._powerSource, "ble");
+  assert.equal(instance._powerOn, null, "unverified BLE write must not become a known state");
+  assert.match(instance.testResult.message, /Allumage envoyé via Bluetooth/);
+  assert.equal(instance.testResult.error, true);
+  assert.equal(element("power-alternatives").hidden, false);
+  await instance._togglePower();
+  assert.equal(requests.length, 2, "unknown state must never cause a blind toggle");
+
+  await instance._setPowerExplicit(false);
+  assert.equal(requests[2].on, false);
+  assert.match(instance.testResult.message, /Extinction envoyé via Bluetooth/);
+  assert.equal(calls.length, 0, "power never touches frame/GIF services");
+}
+
+// When the authenticated BLE status read is available, the regular power
+// button works automatically with the correct source indication.
+{
+  const { instance } = fixture({ id:"still", kind:"art", target:"h70b3", colors });
+  const power = { disabled:true, textContent:"", title:"", classList:{toggle(){}} };
+  const alternative = {
+    hidden:true,
+    querySelector:() => ({disabled:false}),
+  };
+  instance.shadowRoot = {
+    getElementById: (id) => id==="power" ? power : alternative,
+  };
+  instance._powerBusy = false;
+  instance._powerLoading = false;
+  const requests=[];
+  instance._hass.callWS = async (request) => {
+    requests.push(request);
+    if (request.type === "govee_led_control/power/get") {
+      return {on:true,verified:true,transport:"ble",host:null};
+    }
+    return {on:false,verified:true,transport:"ble",host:null};
+  };
+  await instance._refreshPower();
+  assert.equal(instance._powerOn, true);
+  assert.equal(instance._powerSource, "ble");
+  assert.equal(power.disabled, false);
+  assert.equal(power.textContent, "⏻ Éteindre (BT)");
+  assert.equal(alternative.hidden, true, "no explicit controls needed when state is known");
+  await instance._togglePower();
+  assert.equal(requests[1].on, false);
+  assert.equal(instance._powerOn, false);
+  assert.equal(power.textContent, "⏻ Allumer (BT)");
+  assert.equal(instance.testResult.error, false);
+}
+
+assert.match(source, /id="power-on"/);
+assert.match(source, /id="power-off"/);
+assert.match(source, /power-alternatives\[hidden\]/);
+assert.match(source, /this\._powerSource === "lan" \? 15000 : 60000/);
+console.log("LED Player: errno98 LAN->BLE fallback, explicit actions, readback and throttling OK");
