@@ -682,6 +682,8 @@ console.log("LED Player: grey/green Wi-Fi and BLE icons with hover IP, no false 
   snapshot.ble.time = Date.now() - 31 * 60 * 1000;
   sandbox.window.localStorage.setItem(key, JSON.stringify(snapshot));
   const {instance: expired} = fixture({id:"still",kind:"art",target:"h70b3",colors});
+  expired._lanStatus = "untested";
+  expired._bleStatus = "untested";
   expired._restoreTransportStatus();
   assert.equal(expired._lanStatus, "untested");
   assert.equal(expired._bleStatus, "untested");
