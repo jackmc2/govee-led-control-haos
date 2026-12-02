@@ -18,6 +18,7 @@ CONF_TOPOLOGY_PT: Final = "topology_pt"
 CONF_CREATE_PIXEL_ENTITIES: Final = "create_pixel_entities"
 CONF_DEBOUNCE_MS: Final = "debounce_ms"
 CONF_IDLE_DISCONNECT_SECONDS: Final = "idle_disconnect_seconds"
+CONF_LAN_IP: Final = "lan_ip"  # Optional H70B3 LAN IP for Player power control
 
 DEFAULT_H6069_HOST: Final = "192.168.1.100"
 DEFAULT_H6069_NAME: Final = "Govee H6069 Panels"
