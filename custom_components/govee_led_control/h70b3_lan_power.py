@@ -206,7 +206,7 @@ async def _get_power_with_fallback(
         result = await hass.async_add_executor_job(
             _get_sync, entry_id, ble_mac, configured
         )
-        return {**result, "transport": "lan"}
+        return {**result, "transport": "lan", "lan_status": "ok", "ble_status": "untested"}
     except (ConnectionError, OSError) as lan_error:
         try:
             power = await runtime.controller.transport.async_read_power()
@@ -214,12 +214,15 @@ async def _get_power_with_fallback(
             return {
                 "host": None, "on": None, "verified": False,
                 "transport": "unavailable",
+                "lan_status": "down",
+                "ble_status": "down",
                 "lan_error": str(lan_error),
                 "ble_error": str(ble_error),
             }
         return {
             "host": None, "on": power, "verified": True,
-            "transport": "ble", "lan_error": str(lan_error),
+            "transport": "ble", "lan_status": "down",
+            "ble_status": "ok", "lan_error": str(lan_error),
         }
 
 
@@ -237,7 +240,7 @@ async def _set_power_with_fallback(
         result = await hass.async_add_executor_job(
             _set_sync, entry_id, ble_mac, configured, turn_on
         )
-        return {**result, "transport": "lan", "requested": turn_on}
+        return {**result, "transport": "lan", "requested": turn_on, "lan_status": "ok" if result.get("verified") else "sent", "ble_status": "untested"}
     except (ConnectionError, OSError) as lan_error:
         try:
             actual, verified = await runtime.controller.transport.async_write_power(
@@ -253,6 +256,8 @@ async def _set_power_with_fallback(
             "requested": turn_on,
             "verified": verified,
             "transport": "ble",
+            "lan_status": "down",
+            "ble_status": "ok" if verified else "sent",
             "lan_error": str(lan_error),
         }
 
