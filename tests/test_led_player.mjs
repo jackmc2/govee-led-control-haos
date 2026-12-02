@@ -492,3 +492,76 @@ assert.match(source, /id="power-off"/);
 assert.match(source, /power-alternatives\[hidden\]/);
 assert.match(source, /this\._powerSource === "lan" \? 15000 : 60000/);
 console.log("LED Player: errno98 LAN->BLE fallback, explicit actions, readback and throttling OK");
+
+
+// Simple grey/green transport icons: never claim that untested BLE is KO.
+// A LAN success tooltip also exposes the actual H70B3 IPv4 address.
+{
+  const { instance } = fixture({id:"still",kind:"art",target:"h70b3",colors});
+  const icons = new Map();
+  for (const id of ["indicator-lan", "indicator-ble"]) {
+    const classes = new Set();
+    icons.set(id, {
+      title:"",
+      attributes:new Map(),
+      classes,
+      classList: {
+        toggle(name, enabled) {
+          if (enabled) classes.add(name);
+          else classes.delete(name);
+        },
+      },
+      setAttribute(name, value) { this.attributes.set(name, value); },
+    });
+  }
+  instance.shadowRoot = { getElementById: (id) => icons.get(id) || null };
+  instance._lanStatus = "untested";
+  instance._bleStatus = "untested";
+  instance._powerHost = null;
+  instance._renderTransportIndicators();
+  assert.equal(icons.get("indicator-lan").classes.has("ok"), false);
+  assert.equal(icons.get("indicator-ble").classes.has("ok"), false);
+  assert.match(icons.get("indicator-lan").title, /non vérifié/);
+
+  instance._powerHost = "192.168.0.63";
+  instance._lanStatus = "ok";
+  instance._bleStatus = "untested";
+  instance._renderTransportIndicators();
+  assert.equal(icons.get("indicator-lan").classes.has("ok"), true);
+  assert.equal(icons.get("indicator-ble").classes.has("ok"), false,
+    "Bluetooth not tested != disconnected; its icon remains grey");
+  assert.match(icons.get("indicator-lan").title, /Wi-Fi \/ LAN : OK · IP : 192\.168\.0\.63/);
+  assert.equal(icons.get("indicator-lan").attributes.get("aria-label"),
+    icons.get("indicator-lan").title);
+
+  instance._lanStatus = "down";
+  instance._bleStatus = "sent";
+  instance._renderTransportIndicators();
+  assert.equal(icons.get("indicator-lan").classes.has("ok"), false);
+  assert.equal(icons.get("indicator-ble").classes.has("ok"), true);
+  assert.doesNotMatch(icons.get("indicator-lan").title, /192\.168\.0\.63/,
+    "No IP tooltip on a failed Wi-Fi transport");
+  assert.match(icons.get("indicator-ble").title, /état non confirmé/,
+    "BLE write without readback must not be presented as confirmed power state");
+
+  instance._lanStatus = "ok";
+  instance._bleStatus = "down";
+  instance._powerHost = "10.0.0.23";
+  instance._renderTransportIndicators();
+  assert.equal(icons.get("indicator-lan").classes.has("ok"), true);
+  assert.equal(icons.get("indicator-ble").classes.has("ok"), false);
+  assert.match(icons.get("indicator-ble").title, /KO/);
+  assert.match(icons.get("indicator-lan").title, /10\.0\.0\.23/);
+
+  instance._lanStatus = "sent";
+  instance._powerHost = "172.16.0.10";
+  instance._renderTransportIndicators();
+  assert.match(icons.get("indicator-lan").title, /commande transmise \(état non confirmé\)/);
+  assert.match(icons.get("indicator-lan").title, /172\.16\.0\.10/);
+
+  assert.match(source, /id="indicator-lan"[^>]+mdi:wifi/);
+  assert.match(source, /id="indicator-ble"[^>]+mdi:bluetooth/);
+  assert.match(source, /\.transport-indicator \{[^}]*color:#858b99;/);
+  assert.match(source, /\.transport-indicator\.ok[^}]*color:#51d58b;/);
+}
+console.log("LED Player: grey/green Wi-Fi and BLE icons with hover IP, no false states OK");
