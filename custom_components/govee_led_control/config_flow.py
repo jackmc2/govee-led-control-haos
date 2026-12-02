@@ -22,6 +22,7 @@ from .const import (
     CONF_CREATE_PIXEL_ENTITIES,
     CONF_DEBOUNCE_MS,
     CONF_IDLE_DISCONNECT_SECONDS,
+    CONF_LAN_IP,
     CONF_MODEL,
     CONF_PANEL_COUNT,
     CONF_TOPOLOGY_PT,
@@ -46,6 +47,20 @@ from .h6069_topology import H6069TopologyError, decode_topology_pt
 from .h70b3_discovery import discovered_h70b3, discovery_diagnostic
 
 _MAC_PATTERN = re.compile(r"^(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+
+
+def valid_h70b3_lan_ip(value: str) -> bool:
+    """Optional numeric RFC1918 IPv4 address (blank = auto discovery)."""
+    if not value:
+        return True
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ipaddress.AddressValueError:
+        return False
+    return any(address in ipaddress.IPv4Network(prefix) for prefix in (
+        "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
+    ))
+
 
 
 class GoveeAdvancedConfigFlow(ConfigFlow, domain=DOMAIN):
@@ -296,6 +311,11 @@ class GoveeAdvancedOptionsFlow(OptionsFlow):
                 else:
                     if topology.panel_count != int(user_input[CONF_PANEL_COUNT]):
                         errors[CONF_TOPOLOGY_PT] = "topology_count_mismatch"
+        if user_input is not None and model == MODEL_H70B3:
+            lan_ip = str(user_input.get(CONF_LAN_IP, "")).strip()
+            user_input[CONF_LAN_IP] = lan_ip
+            if not valid_h70b3_lan_ip(lan_ip):
+                errors[CONF_LAN_IP] = "invalid_ip"
         if user_input is not None and not errors:
             return self.async_create_entry(title="", data=user_input)
 
@@ -349,6 +369,10 @@ class GoveeAdvancedOptionsFlow(OptionsFlow):
                             DEFAULT_IDLE_DISCONNECT_SECONDS,
                         ),
                     ): vol.All(vol.Coerce(int), vol.Range(min=3, max=120)),
+                    vol.Optional(
+                        CONF_LAN_IP,
+                        default=options.get(CONF_LAN_IP, ""),
+                    ): str,
                 }
             )
         return self.async_show_form(
