@@ -146,6 +146,7 @@ class GoveeLedPlayer extends HTMLElement {
     this._powerBusy ||= false;
     this._powerLoading ||= false;
     this._powerOn ??= null;
+    this._powerSource ||= null;
     this._nextPowerCheck ||= 0;
     this._previewFrame ||= 0;
     this._brightness ??= 100;
@@ -207,6 +208,7 @@ class GoveeLedPlayer extends HTMLElement {
       ".eyebrow { color:#a998ff; font-weight:700; font-size:10px; letter-spacing:.14em; text-transform:uppercase; }",
       "h2,h3,p { margin:0; } h2 { font-size:23px; letter-spacing:-.035em; margin-top:3px; } h3 { font-size:17px; margin-bottom:4px; }",
       ".muted { color:#9aa2b9; font-size:12px; } .head-actions { display:flex; align-items:center; justify-content:flex-end; flex:none; } .refresh,.power { background:rgba(255,255,255,.08); color:#f3f0ff; border-radius:9px; white-space:nowrap; } .refresh { padding:8px 12px; font-size:12px; min-height:34px; } .power { min-height:58px; padding:14px 18px; font-size:14px; font-weight:700; border:1px solid rgba(255,255,255,.12); } .power.is-on { border-color:rgba(64,205,139,.65); color:#8af6c0; background:rgba(20,137,78,.15); } .power.is-off { border-color:rgba(255,255,255,.16); } .power:not(:disabled):hover { filter:brightness(1.16); }",
+      ".power-alternatives { display:flex; flex-direction:column; gap:6px; min-width:125px; } .power-alternatives[hidden] { display:none !important; } .power-alternatives button { border-radius:9px; color:#f4f0ff; min-height:32px; padding:6px 10px; font-size:12px; font-weight:700; background:rgba(134,108,255,.22); border:1px solid rgba(134,108,255,.45); } .power-alternatives button:disabled { opacity:.42; }",
       ".layout { display:flex; flex-direction:column; gap:16px; min-width:0; } .gallery { min-width:0; } .filter-bar { display:flex; justify-content:space-between; align-items:center; gap:10px; margin-bottom:12px; }",
       ".filters { display:flex; gap:6px; flex-wrap:wrap; min-width:0; }",
       ".filter { border-radius:8px; background:rgba(255,255,255,.055); color:#acb3c8; padding:8px 11px; font-size:12px; }",
@@ -248,8 +250,11 @@ class GoveeLedPlayer extends HTMLElement {
       '<div class="head"><div><span class="eyebrow">Bibliothèque Govee</span>' +
       "<h2>" + playerEscape(this.config.title || "LED Player") + "</h2></div>" +
       '<div class="head-actions">' +
-      '<button class="power" id="power" type="button" disabled title="État Marche / Arrêt du H70B3 via LAN">⏻ Marche / Arrêt</button>' +
-      '</div></div>' +
+      '<button class="power" id="power" type="button" disabled title="État Marche / Arrêt via LAN ou Bluetooth">⏻ Marche / Arrêt</button>' +
+      '<div class="power-alternatives" id="power-alternatives" hidden>' +
+      '<button id="power-on" type="button" title="Allumer : LAN puis Bluetooth">⏻ Allumer</button>' +
+      '<button id="power-off" type="button" title="Éteindre : LAN puis Bluetooth">⏻ Éteindre</button>' +
+      '</div></div></div>' +
       '<div class="filter-bar"><div class="filters">' +
       '<button type="button" class="filter" data-filter="all">Tout</button>' +
       '<button type="button" class="filter" data-filter="art">Images</button>' +
@@ -276,6 +281,8 @@ class GoveeLedPlayer extends HTMLElement {
 
     this.shadowRoot.getElementById("refresh").addEventListener("click", () => this._loadGallery());
     this.shadowRoot.getElementById("power").addEventListener("click", () => this._togglePower());
+    this.shadowRoot.getElementById("power-on").addEventListener("click", () => this._setPowerExplicit(true));
+    this.shadowRoot.getElementById("power-off").addEventListener("click", () => this._setPowerExplicit(false));
     this.shadowRoot.getElementById("category-filter").addEventListener("change", (event) => {
       this._categoryFilter = event.target.value;
       this._renderItems();
@@ -376,20 +383,31 @@ class GoveeLedPlayer extends HTMLElement {
     button.disabled = this._powerBusy || this._powerLoading || !known;
     button.classList.toggle("is-on", this._powerOn === true);
     button.classList.toggle("is-off", this._powerOn === false);
+    const suffix = this._powerSource === "ble" ? " (BT)" : "";
     button.textContent = this._powerBusy ? "⏳ En cours…" :
-      this._powerLoading ? "⏳ État LAN…" :
-      this._powerOn === true ? "⏻ Éteindre" :
-      this._powerOn === false ? "⏻ Allumer" : "⏻ LAN";
+      this._powerLoading ? "⏳ LAN / BT…" :
+      this._powerOn === true ? "⏻ Éteindre" + suffix :
+      this._powerOn === false ? "⏻ Allumer" + suffix : "⏻ LAN / BT";
     button.title = this._powerError || (
-      known ? "Marche / arrêt direct via UDP 4003 (sans Bluetooth ni cloud)" :
-      "Recherche du H70B3 via le réseau local"
+      known ? "Marche / arrêt via LAN, secours Bluetooth authentifié" :
+      "État non confirmé : utiliser une commande Allumer / Éteindre explicite"
     );
+    // Never guess from the previous command or the state of a GIF.
+    const alternatives = this.shadowRoot?.getElementById("power-alternatives");
+    if (alternatives?.querySelector) {
+      alternatives.hidden = known || !this._powerRequest("govee_led_control/power/set");
+      for (const id of ["power-on", "power-off"]) {
+        const control = alternatives.querySelector("#" + id);
+        if (control) control.disabled = this._powerBusy || this._powerLoading;
+      }
+    }
   }
 
   async _refreshPower() {
     if (this._powerLoading || this._powerBusy || !this._hass?.callWS) return;
     const request = this._powerRequest("govee_led_control/power/get");
     if (!request) {
+      this._powerOn = null;
       this._powerError = "Intégration H70B3 non trouvée dans Home Assistant";
       this._renderPowerButton();
       return;
@@ -399,12 +417,21 @@ class GoveeLedPlayer extends HTMLElement {
     this._renderPowerButton();
     try {
       const reply = await this._hass.callWS(request);
-      this._powerOn = reply.on;
+      this._powerOn = typeof reply.on === "boolean" ? reply.on : null;
       this._powerHost = reply.host;
-      this._powerError = null;
+      this._powerSource = reply.transport || "lan";
+      this._powerError = reply.transport === "unavailable"
+        ? "LAN : " + (reply.lan_error || "indisponible") +
+          " ; Bluetooth : " + (reply.ble_error || "état non disponible")
+        : null;
+      // Do not monopolize the Bluetooth proxy with 15-second polling.
+      this._nextPowerCheck = Date.now() +
+        (this._powerSource === "lan" ? 15000 : 60000);
     } catch (error) {
       this._powerOn = null;
-      this._powerError = error?.message || "H70B3 LAN inaccessible";
+      this._powerSource = "unavailable";
+      this._powerError = error?.message || "LAN et Bluetooth indisponibles";
+      this._nextPowerCheck = Date.now() + 60000;
     } finally {
       this._powerLoading = false;
       this._renderPowerButton();
@@ -412,28 +439,34 @@ class GoveeLedPlayer extends HTMLElement {
   }
 
   async _togglePower() {
-    if (this._powerBusy || this._powerLoading || typeof this._powerOn !== "boolean") return;
-    const request = this._powerRequest("govee_led_control/power/set", {
-      on: !this._powerOn,
-    });
+    if (typeof this._powerOn !== "boolean") return;
+    return this._setPowerExplicit(!this._powerOn);
+  }
+
+  async _setPowerExplicit(on) {
+    if (this._powerBusy || this._powerLoading || typeof on !== "boolean") return;
+    const request = this._powerRequest("govee_led_control/power/set", { on });
     if (!request) return;
     this._powerBusy = true;
     this._renderPowerButton();
     try {
       const reply = await this._hass.callWS(request);
-      this._powerOn = reply.on;
+      this._powerOn = typeof reply.on === "boolean" ? reply.on : null;
       this._powerHost = reply.host;
+      this._powerSource = reply.transport || "lan";
       this._powerError = null;
+      const via = this._powerSource === "ble" ? "Bluetooth" : "LAN";
       this._statusUpdate(reply.verified
-        ? (reply.on ? "Govee allumé via LAN." : "Govee éteint via LAN.")
-        : "Commande LAN envoyée ; état non confirmé par le H70B3.",
+        ? (reply.on ? "Govee allumé via " : "Govee éteint via ") + via + "."
+        : (on ? "Allumage" : "Extinction") + " envoyé via " + via +
+          " ; état non confirmé par le H70B3.",
         !reply.verified);
     } catch (error) {
-      this._powerError = error?.message || "Commande LAN impossible";
+      this._powerError = error?.message || "Commande LAN / Bluetooth impossible";
       this._statusUpdate(this._powerError, true);
     } finally {
       this._powerBusy = false;
-      this._nextPowerCheck = Date.now() + 15000;
+      this._nextPowerCheck = Date.now() + (this._powerSource === "lan" ? 15000 : 60000);
       this._renderPowerButton();
     }
   }
