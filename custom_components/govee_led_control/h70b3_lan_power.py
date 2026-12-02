@@ -175,6 +175,71 @@ def _set_sync(
     return {"host": host, "on": actual, "verified": actual == on}
 
 
+async def _get_power_with_fallback(
+    hass: HomeAssistant, entry_id: str, configured: str | None
+) -> dict[str, Any]:
+    """LAN first; use a short-lived authenticated BLE query if LAN fails.
+
+    If neither protocol can read the power state, return 'unknown' rather than
+    guessing from the last command or the 20x26 pixel framebuffer.
+    """
+    runtime = _runtime(hass, entry_id)
+    ble_mac = runtime.controller.address
+    try:
+        result = await hass.async_add_executor_job(
+            _get_sync, entry_id, ble_mac, configured
+        )
+        return {**result, "transport": "lan"}
+    except (ConnectionError, OSError) as lan_error:
+        try:
+            power = await runtime.controller.transport.async_read_power()
+        except Exception as ble_error:
+            return {
+                "host": None, "on": None, "verified": False,
+                "transport": "unavailable",
+                "lan_error": str(lan_error),
+                "ble_error": str(ble_error),
+            }
+        return {
+            "host": None, "on": power, "verified": True,
+            "transport": "ble", "lan_error": str(lan_error),
+        }
+
+
+async def _set_power_with_fallback(
+    hass: HomeAssistant, entry_id: str, configured: str | None, turn_on: bool
+) -> dict[str, Any]:
+    """Try LAN once, then BLE only if the LAN command could not be sent.
+
+    An unverified LAN send is NOT retried through BLE: the LAN command may
+    already have reached the curtain, and duplicate sends are undesirable.
+    """
+    runtime = _runtime(hass, entry_id)
+    ble_mac = runtime.controller.address
+    try:
+        result = await hass.async_add_executor_job(
+            _set_sync, entry_id, ble_mac, configured, turn_on
+        )
+        return {**result, "transport": "lan", "requested": turn_on}
+    except (ConnectionError, OSError) as lan_error:
+        try:
+            actual, verified = await runtime.controller.transport.async_write_power(
+                turn_on
+            )
+        except Exception as ble_error:
+            raise ConnectionError(
+                f"LAN: {lan_error}; Bluetooth: {ble_error}"
+            ) from ble_error
+        return {
+            "host": None,
+            "on": actual if verified else None,
+            "requested": turn_on,
+            "verified": verified,
+            "transport": "ble",
+            "lan_error": str(lan_error),
+        }
+
+
 @websocket_api.websocket_command(
     {
         vol.Required("type"): f"{DOMAIN}/power/get",
@@ -189,10 +254,9 @@ async def websocket_power_get(
     msg: dict[str, Any],
 ) -> None:
     try:
-        ble_mac = _runtime(hass, msg["config_entry_id"]).controller.address
         async with _POWER_LOCK:
-            result = await hass.async_add_executor_job(
-                _get_sync, msg["config_entry_id"], ble_mac, msg.get("lan_ip")
+            result = await _get_power_with_fallback(
+                hass, msg["config_entry_id"], msg.get("lan_ip")
             )
     except (ValueError, ConnectionError, OSError) as err:
         connection.send_error(msg["id"], "lan_power_unavailable", str(err))
@@ -215,10 +279,9 @@ async def websocket_power_set(
     msg: dict[str, Any],
 ) -> None:
     try:
-        ble_mac = _runtime(hass, msg["config_entry_id"]).controller.address
         async with _POWER_LOCK:
-            result = await hass.async_add_executor_job(
-                _set_sync, msg["config_entry_id"], ble_mac, msg.get("lan_ip"), msg["on"]
+            result = await _set_power_with_fallback(
+                hass, msg["config_entry_id"], msg.get("lan_ip"), msg["on"]
             )
     except (ValueError, ConnectionError, OSError) as err:
         connection.send_error(msg["id"], "lan_power_unavailable", str(err))
