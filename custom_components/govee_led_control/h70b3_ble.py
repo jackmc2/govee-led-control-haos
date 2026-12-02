@@ -353,6 +353,66 @@ class H70B3BleClient:
                 # Never monopolize Bluetooth after a one-shot GIF upload.
                 await self._disconnect_unlocked()
 
+    async def async_read_power(self) -> bool:
+        """Best-effort AA/01 state query using the authenticated BLE session.
+
+        This command is common to Govee BLE devices, but H70B3 firmware
+        support is not confirmed. Always disconnect so Govee Home can take over.
+        """
+        async with self._operation_lock:
+            try:
+                await self._ensure_ready()
+                key = self._session_key
+                if key is None:
+                    raise H70B3TransportError("no authenticated BLE session")
+                await self._write_protected(checked_frame(b"\xAA\x01"), key)
+                response = await self._next_plain(key, b"\xAA\x01", timeout=2.5)
+                if len(response) < 4 or response[2] not in (0, 1):
+                    raise H70B3TransportError("invalid BLE power status")
+                self.last_error = None
+                return bool(response[2])
+            except Exception as err:
+                self.last_error = str(err)
+                raise
+            finally:
+                await self._disconnect_unlocked()
+
+    async def async_write_power(self, on: bool) -> tuple[bool, bool]:
+        """Send 33/01 power over BLE; try AA/01 verification when possible.
+
+        The Govee H70B3-specific response remains unvalidated on hardware.
+        Never infer a verified state from an unacknowledged write.
+        """
+        async with self._operation_lock:
+            try:
+                await self._ensure_ready()
+                key = self._session_key
+                if key is None:
+                    raise H70B3TransportError("no authenticated BLE session")
+                await self._write_protected(
+                    checked_frame(bytes((0x33, 0x01, int(on)))), key
+                )
+                verified = False
+                actual = on
+                try:
+                    # Not all firmware responds to AA/01. An off command may
+                    # itself disconnect BLE before the query can complete.
+                    await self._write_protected(checked_frame(b"\xAA\x01"), key)
+                    response = await self._next_plain(key, b"\xAA\x01", timeout=2.5)
+                    if len(response) >= 4 and response[2] in (0, 1):
+                        actual = bool(response[2])
+                        verified = actual == on
+                except (H70B3TransportError, TimeoutError, OSError):
+                    pass
+                self.last_error = None
+                return actual, verified
+            except Exception as err:
+                self.last_error = str(err)
+                raise
+            finally:
+                # A power command must never monopolize the Bluetooth proxy.
+                await self._disconnect_unlocked()
+
     def _cancel_idle_disconnect(self) -> None:
         self._idle_generation += 1
         if self._idle_handle is not None:
