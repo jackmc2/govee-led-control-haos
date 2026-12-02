@@ -500,7 +500,7 @@ class GoveeLedPlayer extends HTMLElement {
       if (!element) continue;
       const status = ["ok", "down", "sent"].includes(value) ? value : "untested";
       const success = status === "ok" || status === "sent";
-      const description = status === "ok" ? "dernier succès confirmé" :
+      const description = status === "ok" ? "OK" :
         status === "sent" ? "commande transmise (état non confirmé)" :
         status === "down" ? "KO" : "non vérifié";
       const ip = id === "indicator-lan" && success && this._powerHost
