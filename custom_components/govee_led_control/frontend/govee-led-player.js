@@ -153,6 +153,7 @@ class GoveeLedPlayer extends HTMLElement {
     this._bleError ||= null;
     // Last observed result per transport, independent of the current power path.
     this._transportLastSeen ||= { lan: 0, ble: 0 };
+    this._transportLastSuccess ||= { lan: 0, ble: 0 };
     this._transportRemembered ||= { lan: false, ble: false };
     this._transportFailures ||= { lan: 0, ble: 0 };
     this._transportRecoveries ||= { lan: 0, ble: 0 };
@@ -394,6 +395,7 @@ class GoveeLedPlayer extends HTMLElement {
 
   _transportMemoryKey() {
     // Each H70B3 has separate history, even if several Player cards are used.
+    if (!this.config || !this._hass) return null;
     const entryId = this._entryId("h70b3");
     return entryId ? "govee-led-player:transport:" + entryId : null;
   }
@@ -407,6 +409,7 @@ class GoveeLedPlayer extends HTMLElement {
       if (!record || record.version !== 1) return;
       const now = Date.now();
       this._transportLastSeen ||= { lan: 0, ble: 0 };
+      this._transportLastSuccess ||= { lan: 0, ble: 0 };
       this._transportRemembered ||= { lan: false, ble: false };
       for (const kind of ["lan", "ble"]) {
         const saved = record[kind];
@@ -417,6 +420,8 @@ class GoveeLedPlayer extends HTMLElement {
         this[kind === "lan" ? "_lanError" : "_bleError"] =
           typeof saved.error === "string" ? saved.error : null;
         this._transportLastSeen[kind] = saved.time;
+        this._transportLastSuccess[kind] = Number.isFinite(saved.success) ?
+          saved.success : (saved.status === "ok" ? saved.time : 0);
         this._transportRemembered[kind] = true;
       }
       if (typeof record.host === "string" && record.host.length <= 45) {
@@ -437,6 +442,7 @@ class GoveeLedPlayer extends HTMLElement {
           status: this[kind === "lan" ? "_lanStatus" : "_bleStatus"] || "untested",
           error: this[kind === "lan" ? "_lanError" : "_bleError"] || null,
           time: this._transportLastSeen?.[kind] || 0,
+          success: this._transportLastSuccess?.[kind] || 0,
         };
       }
       window.localStorage?.setItem(key, JSON.stringify(record));
@@ -452,6 +458,7 @@ class GoveeLedPlayer extends HTMLElement {
     this._transportFailures ||= { lan: 0, ble: 0 };
     this._transportRecoveries ||= { lan: 0, ble: 0 };
     this._transportLastSeen ||= { lan: 0, ble: 0 };
+    this._transportLastSuccess ||= { lan: 0, ble: 0 };
     this._transportRemembered ||= { lan: false, ble: false };
     const previous = this[field] || "untested";
     if (value === "down") {
@@ -463,8 +470,14 @@ class GoveeLedPlayer extends HTMLElement {
       this[errorField] = error || null;
     } else {
       this._transportFailures[kind] = 0;
-      this._transportRecoveries[kind] += 1;
-      // After a confirmed outage require two successes to recover.
+      // A sent-only (unverified) write cannot recover a known outage.
+      if (value === "ok") {
+        this._transportLastSuccess[kind] = Date.now();
+        this._transportRecoveries[kind] += 1;
+      } else {
+        this._transportRecoveries[kind] = 0;
+      }
+      // After a confirmed outage require two verified successes to recover.
       if (previous !== "down" || this._transportRecoveries[kind] >= 2) {
         // An unverified write must not downgrade an earlier verified read.
         if (value !== "sent" || previous !== "ok") this[field] = value;
@@ -487,7 +500,7 @@ class GoveeLedPlayer extends HTMLElement {
       if (!element) continue;
       const status = ["ok", "down", "sent"].includes(value) ? value : "untested";
       const success = status === "ok" || status === "sent";
-      const description = status === "ok" ? "dernier test OK" :
+      const description = status === "ok" ? "dernier succès confirmé" :
         status === "sent" ? "commande transmise (état non confirmé)" :
         status === "down" ? "KO" : "non vérifié";
       const ip = id === "indicator-lan" && success && this._powerHost
@@ -495,8 +508,10 @@ class GoveeLedPlayer extends HTMLElement {
       const error = status === "down" ? (
         kind === "lan" ? this._lanError : this._bleError
       ) : null;
-      const time = this._transportLastSeen?.[kind];
-      const lastTest = time ? " · Dernier test : " +
+      const time = status === "ok" && this._transportLastSuccess?.[kind] ?
+        this._transportLastSuccess[kind] : this._transportLastSeen?.[kind];
+      const lastTest = time ? " · " +
+        (status === "ok" ? "Dernier succès : " : "Dernier test : ") +
         new Date(time).toLocaleTimeString("fr-FR", { hour:"2-digit", minute:"2-digit" }) : "";
       const remembered = this._transportRemembered?.[kind] ?
         " · État mémorisé (en attente de confirmation)" : "";
