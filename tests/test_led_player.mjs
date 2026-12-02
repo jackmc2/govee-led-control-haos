@@ -6,7 +6,11 @@ import { runInNewContext } from "node:vm";
 const classes = new Map();
 const sandbox = {
   HTMLElement: class {},
-  window: { customCards: [] },
+  window: { customCards: [], localStorage: {
+    values: new Map(),
+    getItem(key) { return this.values.get(key) ?? null; },
+    setItem(key, value) { this.values.set(key, String(value)); },
+  } },
   customElements: {
     get: (name) => classes.get(name),
     define: (name, classType) => classes.set(name, classType),
@@ -567,3 +571,116 @@ console.log("LED Player: errno98 LAN->BLE fallback, explicit actions, readback a
   assert.ok(source.includes('.transport-indicator.ok,.transport-indicator.sent { color:#51d58b; }'));
 }
 console.log("LED Player: grey/green Wi-Fi and BLE icons with hover IP, no false states OK");
+
+
+// Remember transport states independently: a fallback test never resets the
+// untested transport, and short glitches cannot make the LEDs flicker.
+{
+  const { instance } = fixture({id:"still",kind:"art",target:"h70b3",colors});
+  instance._updateTransportStatus({
+    transport:"ble", lan_status:"down", ble_status:"ok",
+    host:null, lan_error:"UDP 4002 occupied",
+  });
+  assert.equal(instance._lanStatus, "down");
+  assert.equal(instance._bleStatus, "ok");
+
+  instance._updateTransportStatus({
+    transport:"lan", lan_status:"ok", ble_status:"untested",
+    host:"192.168.0.32",
+  });
+  // Initial recovery requires a second successful LAN read, but BLE remains OK.
+  assert.equal(instance._lanStatus, "down");
+  assert.equal(instance._bleStatus, "ok");
+  instance._updateTransportStatus({
+    transport:"lan", lan_status:"ok", ble_status:"untested",
+    host:"192.168.0.32",
+  });
+  assert.equal(instance._lanStatus, "ok");
+  assert.equal(instance._bleStatus, "ok");
+  assert.equal(instance._powerHost, "192.168.0.32");
+
+  instance._updateTransportStatus({
+    transport:"ble", lan_status:"down", ble_status:"ok",
+    host:null, lan_error:"temporary LAN failure",
+  });
+  assert.equal(instance._lanStatus, "ok",
+    "a single LAN failure must not make the Wi-Fi LED blink");
+  assert.equal(instance._bleStatus, "ok",
+    "using BLE must not reset its earlier successful status");
+  assert.equal(instance._powerHost, "192.168.0.32",
+    "BLE fallback does not erase the last known LAN IP");
+  assert.equal(instance._transportFailures.lan, 1);
+
+  instance._updateTransportStatus({
+    transport:"lan", lan_status:"ok", ble_status:"untested",
+    host:"192.168.0.32",
+  });
+  assert.equal(instance._lanStatus, "ok");
+  assert.equal(instance._transportFailures.lan, 0,
+    "a successful LAN poll clears transient failures");
+
+  for (let i=0; i<2; i++) {
+    instance._updateTransportStatus({
+      transport:"ble", lan_status:"down", ble_status:"ok",
+      lan_error:"no LAN status", host:null,
+    });
+    assert.equal(instance._lanStatus, "ok",
+      "LAN LED retains its last success through two failures");
+  }
+  instance._updateTransportStatus({
+    transport:"ble", lan_status:"down", ble_status:"ok",
+    lan_error:"no LAN status", host:null,
+  });
+  assert.equal(instance._lanStatus, "down",
+    "three consecutive real LAN failures mark the link down");
+  assert.equal(instance._bleStatus, "ok");
+
+  instance._updateTransportStatus({
+    transport:"lan", lan_status:"sent", ble_status:"untested",
+    host:"192.168.0.32", verified:false,
+  });
+  assert.equal(instance._lanStatus, "down",
+    "unverified send cannot turn a confirmed-down link green");
+
+  instance._updateTransportStatus({
+    transport:"lan", lan_status:"ok", ble_status:"untested",
+    host:"192.168.0.32",
+  });
+  assert.equal(instance._lanStatus, "down",
+    "the first successful read starts recovery without flickering");
+  instance._updateTransportStatus({
+    transport:"lan", lan_status:"ok", ble_status:"untested",
+    host:"192.168.0.32",
+  });
+  assert.equal(instance._lanStatus, "ok");
+  assert.equal(instance._bleStatus, "ok");
+
+  const key = "govee-led-player:transport:curtain_entry";
+  assert.ok(sandbox.window.localStorage.getItem(key),
+    "transport history is cached for page reload");
+  const {instance: reopened} = fixture({id:"still",kind:"art",target:"h70b3",colors});
+  reopened._restoreTransportStatus();
+  assert.equal(reopened._lanStatus, "ok");
+  assert.equal(reopened._bleStatus, "ok");
+  assert.equal(reopened._powerHost, "192.168.0.32");
+  assert.equal(reopened._transportRemembered.lan, true);
+  assert.equal(reopened._transportRemembered.ble, true);
+
+  reopened._updateTransportStatus({
+    transport:"lan", lan_status:"ok", ble_status:"untested", host:"192.168.0.32",
+  });
+  assert.equal(reopened._transportRemembered.lan, false);
+  assert.equal(reopened._transportRemembered.ble, true,
+    "an untested BLE link keeps its cached state until checked");
+
+  const snapshot = JSON.parse(sandbox.window.localStorage.getItem(key));
+  snapshot.lan.time = Date.now() - 31 * 60 * 1000;
+  snapshot.ble.time = Date.now() - 31 * 60 * 1000;
+  sandbox.window.localStorage.setItem(key, JSON.stringify(snapshot));
+  const {instance: expired} = fixture({id:"still",kind:"art",target:"h70b3",colors});
+  expired._restoreTransportStatus();
+  assert.equal(expired._lanStatus, "untested");
+  assert.equal(expired._bleStatus, "untested");
+  sandbox.window.localStorage.values.delete(key);
+}
+console.log("LED Player: independent LAN/BLE status, anti-flicker and persisted last result OK");
