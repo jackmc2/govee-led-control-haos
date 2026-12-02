@@ -59,3 +59,38 @@ jobs:
         run: node tests/test_led_player.mjs
       - name: Test unified LED Studio image/GIF editor
         run: node tests/test_studio_editor.mjs
+
+
+  publish-release:
+    name: Publish HACS release
+    needs: [validate-hacs, validate-hassfest, unit-tests]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish version from integration manifest after validation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="$(python3 -c 'import json; print(json.load(open("custom_components/govee_led_control/manifest.json"))["version"])')"
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Invalid manifest version: $version"
+            exit 1
+          fi
+          tag="v$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "$tag is already published; no action required."
+            exit 0
+          fi
+          gh release create "$tag" \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "$tag" \
+            --generate-notes \
+            --latest
+          echo "Published $tag for HACS."
